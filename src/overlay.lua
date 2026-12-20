@@ -384,10 +384,13 @@ end
 ---@field confirmLine wonderland.StyleBuilder
 ---@field confirmMuted wonderland.StyleBuilder
 ---@field confirmDanger wonderland.StyleBuilder
----@field confirmUnchanged wonderland.StyleBuilder
----@field confirmAdd wonderland.StyleBuilder
----@field confirmRemove wonderland.StyleBuilder
----@field diffLabel wonderland.StyleBuilder
+---@field diffKey wonderland.StyleBuilder
+---@field diffBefore wonderland.StyleBuilder
+---@field diffAfter wonderland.StyleBuilder
+---@field diffBeforeChanged wonderland.StyleBuilder
+---@field diffAfterChanged wonderland.StyleBuilder
+---@field diffHeaderKey wonderland.StyleBuilder
+---@field diffHeaderValue wonderland.StyleBuilder
 ---@field diffRow wonderland.StyleBuilder
 ---@field checkboxLabel wonderland.StyleBuilder
 ---@field checkboxNote wonderland.StyleBuilder
@@ -425,7 +428,10 @@ local function stylesFor(theme, width, window)
 	local checkboxH = theme:px(28)
 	local actionsH = theme:px(34)
 	local confirmTitleH = theme:px(18)
-	local confirmLineH = theme:px(16)
+	local confirmLineH = theme:px(15)
+	local diffKeyWidth = theme:px(92)
+	local diffGap = theme:px(8)
+	local diffValueWidth = math.max(theme:px(40), math.floor((content - diffKeyWidth - diffGap * 2) / 2))
 	local radius = theme:radius("lg")
 
 	local rowBase = sty():row():w(content):h(candidateH):pad(0, theme:px(6), 0, theme:px(6)):gap(theme:px(8)):align("center"):radius(theme:radius("sm"))
@@ -476,11 +482,14 @@ local function stylesFor(theme, width, window)
 		confirmLine = theme:s():w(content):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
 		confirmMuted = theme:s():w(content):h(confirmLineH):text(theme:type("xs")):fg(theme:color("muted")):ellipsis(),
 		confirmDanger = theme:s():w(content):h(confirmTitleH):text(theme:type("xs")):weight("semibold"):fg(theme:color("danger")):ellipsis(),
-		confirmUnchanged = theme:s():w(content):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
-		confirmAdd = theme:s():h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("success")),
-		confirmRemove = theme:s():h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("danger")),
-		diffLabel = theme:s():h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")),
-		diffRow = sty():row():w(content):h(confirmLineH):gap(theme:px(6)):align("center"),
+		diffKey = theme:s():w(diffKeyWidth):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
+		diffBefore = theme:s():w(diffValueWidth):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
+		diffAfter = theme:s():w(diffValueWidth):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
+		diffBeforeChanged = theme:s():w(diffValueWidth):h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("danger")):ellipsis(),
+		diffAfterChanged = theme:s():w(diffValueWidth):h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("success")):ellipsis(),
+		diffHeaderKey = theme:s():w(diffKeyWidth):h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("muted")):ellipsis(),
+		diffHeaderValue = theme:s():w(diffValueWidth):h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("muted")):ellipsis(),
+		diffRow = sty():row():w(content):h(confirmLineH):gap(diffGap):align("center"),
 		checkboxLabel = theme:s():text(theme:type("sm")):fg(theme:color("text")),
 		checkboxNote = theme:s():text(theme:type("xs")):fg(theme:color("muted")):ellipsis(),
 		disabledCheck = sty():size(theme:px(20), theme:px(20)):radius(theme:radius("sm")):bg(theme:color("hover")):border(theme:px(2), theme:color("muted")),
@@ -673,10 +682,11 @@ local function valueOfChange(changes, key)
 end
 
 ---@class mb.DiffRow
----@field kind "changed"|"added"|"removed"
----@field label string
----@field before string?
----@field after string?
+---@field key string
+---@field before string
+---@field after string
+---@field beforeChanged boolean
+---@field afterChanged boolean
 
 ---@param preview mb.TrackPreview
 ---@param index number
@@ -687,39 +697,40 @@ end
 local function diffBlock(preview, index, styles, content)
 	local changesByField = {}
 	for _, change in ipairs(preview.changes) do changesByField[change.field] = change end
-	local unchanged = {}
 	---@type mb.DiffRow[]
 	local rows = {}
 	for _, spec in ipairs(DIFF_FIELDS) do
 		local change = changesByField[spec.key]
+		local beforeText = "—"
+		local afterText = "—"
+		local beforeChanged = false
+		local afterChanged = false
 		if change ~= nil then
-			if change.before ~= "" and change.after ~= "" then
-				rows[#rows + 1] = { kind = "changed", label = spec.label, before = change.before, after = change.after }
-			elseif change.before == "" and change.after ~= "" then
-				rows[#rows + 1] = { kind = "added", label = spec.label, after = change.after }
-			elseif change.before ~= "" and change.after == "" then
-				rows[#rows + 1] = { kind = "removed", label = spec.label, before = change.before }
+			if change.before ~= "" then
+				beforeText = "- " .. change.before
+				beforeChanged = true
+			end
+			if change.after ~= "" then
+				afterText = "+ " .. change.after
+				afterChanged = true
 			end
 		else
 			local afterValue = valueOfChange(preview.tagChanges, spec.key)
 			if afterValue ~= nil and afterValue ~= "" then
-				unchanged[#unchanged + 1] = spec.label .. ": " .. afterValue
+				-- Unchanged: show the same value on both sides in normal text, so the table
+				-- reads as the file already having it rather than Before being empty.
+				beforeText = afterValue
+				afterText = afterValue
 			end
 		end
+		rows[#rows + 1] = {
+			key = spec.label,
+			before = beforeText,
+			after = afterText,
+			beforeChanged = beforeChanged,
+			afterChanged = afterChanged
+		}
 	end
-
-	local unchangedLines = {}
-	local current = ""
-	for _, part in ipairs(unchanged) do
-		local line = current == "" and part or (current .. "  ·  " .. part)
-		if current == "" or #line <= 78 then
-			current = line
-		else
-			unchangedLines[#unchangedLines + 1] = current
-			current = part
-		end
-	end
-	if current ~= "" then unchangedLines[#unchangedLines + 1] = current end
 
 	local titleText = tostring(index) .. ". " .. preview.localTitle
 	if preview.releaseTitle ~= nil then titleText = titleText .. " → " .. preview.releaseTitle end
@@ -727,21 +738,17 @@ local function diffBlock(preview, index, styles, content)
 		titleText = titleText .. string.format("  [d%d t%d]", preview.disc, preview.trackNumber)
 	end
 
-	local blockHeight = styles.confirmTitleH + (#unchangedLines + #rows) * styles.confirmLineH
+	local blockHeight = styles.confirmTitleH + #rows * styles.confirmLineH
 	local block = div():style(sty():column():w(content):h(blockHeight))
 	block:children({ text(titleText):style(styles.confirmTitle) })
-	for _, line in ipairs(unchangedLines) do
-		block:children({ text("  " .. line):style(styles.confirmUnchanged) })
-	end
 	for _, row in ipairs(rows) do
-		local children = { text(row.label .. ": "):style(styles.diffLabel) }
-		if row.kind == "changed" or row.kind == "removed" then
-			children[#children + 1] = text("- " .. (row.before or "")):style(styles.confirmRemove)
-		end
-		if row.kind == "changed" or row.kind == "added" then
-			children[#children + 1] = text("+ " .. (row.after or "")):style(styles.confirmAdd)
-		end
-		block:children({ div():style(styles.diffRow):clip():children(children) })
+		block:children({
+			div():style(styles.diffRow):children({
+				text(row.key):style(styles.diffKey),
+				text(row.before):style(row.beforeChanged and styles.diffBeforeChanged or styles.diffBefore),
+				text(row.after):style(row.afterChanged and styles.diffAfterChanged or styles.diffAfter)
+			})
+		})
 	end
 	return block, blockHeight
 end
@@ -759,8 +766,8 @@ function overlay.view(app, overlayInstance, window)
 	local content = styles.content
 	local pad = styles.pad
 	local gap = styles.gap
-	local bodyGap = theme:px(8)
-	local maxPanelHeight = math.min(theme:px(640), math.max(theme:px(240), window.height - theme:px(32)))
+	local bodyGap = theme:px(6)
+	local maxPanelHeight = math.min(theme:px(664), math.max(theme:px(240), window.height - theme:px(16)))
 	local fixedWithoutBody = pad * 2 + styles.headingH + styles.subtitleH + styles.lineH + styles.actionsH + gap * 3
 
 	local selectedIndex, selectedCandidate = selectedOf(state)
@@ -880,17 +887,17 @@ function overlay.view(app, overlayInstance, window)
 
 			local coverNote
 			if not state.coverSupported then
-				coverNote = "Cover writing isn't available in this version of beat yet."
+				coverNote = "Cover writing unavailable."
 			elseif state.setCover then
 				if selectedCandidate.coverFullPath ~= nil then
-					coverNote = "The front cover will be embedded in each file."
+					coverNote = "Embedded in each file."
 				elseif selectedCandidate.coverFullFailed then
-					coverNote = "The cover could not be downloaded."
+					coverNote = "Cover download failed."
 				else
 					coverNote = "Downloading cover…"
 				end
 			else
-				coverNote = "Leave each file's current picture alone."
+				coverNote = "Keep current picture."
 			end
 			local checkbox
 			if state.coverSupported then
@@ -912,6 +919,12 @@ function overlay.view(app, overlayInstance, window)
 			add(coverRow, styles.checkboxH)
 
 			add(text("Tag changes"):style(styles.section), styles.sectionH)
+			local columnHeader = div():style(styles.diffRow):children({
+				text("Field"):style(styles.diffHeaderKey),
+				text("Before"):style(styles.diffHeaderValue),
+				text("After"):style(styles.diffHeaderValue)
+			})
+			add(columnHeader, styles.confirmLineH)
 			for index, preview in ipairs(selectedCandidate.previews) do
 				if not preview.matched then
 					local blockHeight = styles.confirmTitleH + styles.confirmLineH
