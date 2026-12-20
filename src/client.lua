@@ -216,6 +216,10 @@ mb.HIGH_CONFIDENCE_TITLE = 0.8
 ---@field coverFullFailed boolean?
 ---@field loading boolean? # True while the release's track list is still being fetched
 
+---@class mb.CandidateGroup
+---@field items mb.Candidate[]
+---@field representative mb.Candidate
+
 -- ── query building ───────────────────────────────────────────────────────────
 
 ---@param text string
@@ -681,10 +685,25 @@ end
 ---@return string
 local function normalize(text)
 	local lower = text:lower()
+	-- Turn typographic dashes into ASCII hyphens before stripping featured credits after a dash;
+	-- the rest of the UTF-8 punctuation (curly quotes and apostrophes, ellipses) becomes a space
+	-- because Lua's `%p` is byte-wise and would leave their UTF-8 bytes behind.
+	lower = lower:gsub("\226\128\147", " - ")
+	lower = lower:gsub("\226\128\148", " - ")
+	lower = lower:gsub("\226\136\146", " - ")
+	-- Featured credits in parentheses or brackets ("(feat. Smino)", "[with Tyga]") are not part
+	-- of the song title, and neither is a trailing credit after a dash or a bare "feat.".
+	local creditWords = { "feat%.?", "ft%.?", "featuring", "with" }
+	for _, word in ipairs(creditWords) do
+		lower = lower:gsub("%s*[%(%[]%s*" .. word .. "%s+[^%)%]]*[%)%]]", " ")
+	end
+	for _, word in ipairs(creditWords) do
+		lower = lower:gsub("%s*%-%s*" .. word .. "%s+.*$", "")
+	end
+	for _, word in ipairs({ "feat%.?", "ft%.?", "featuring" }) do
+		lower = lower:gsub("%s+" .. word .. "%s+.*$", "")
+	end
 	lower = lower:gsub("&", " and ")
-	-- Typographic dashes, quotes and apostrophes are punctuation too: Lua's `%p` is bytes, so the
-	-- UTF-8 forms (e.g. a MusicBrainz title's curly apostrophe) would otherwise stay as bytes and
-	-- make "Won’t Bite" differ from YouTube's "Won't Bite".
 	lower = lower:gsub("\226\128[\144-\191]", " ")
 	lower = lower:gsub("[%p%c]", " ")
 	lower = lower:gsub("%s+", " ")
@@ -1240,14 +1259,94 @@ local function candidateAhead(a, b)
 	return a.id < b.id
 end
 
+---@param candidate mb.Candidate
+---@return string?
+local function tracklistKey(candidate)
+	local tracks = candidate.tracks
+	if tracks == nil or #tracks == 0 then return nil end
+	local parts = {}
+	for at, track in ipairs(tracks) do parts[at] = normalize(track.title) end
+	return tostring(#parts) .. "\31" .. table.concat(parts, "\31")
+end
+
+---@param candidate mb.Candidate
+---@return boolean
+local function isOfficial(candidate)
+	return candidate.status == "Official"
+end
+
+--- Equivalent editions: prefer an Official release, then the earliest release date, then the
+--- country that appears most among the editions. Returns nil when the two are equally preferred
+--- and the normal score/tie-breakers should decide.
+---@param a mb.Candidate
+---@param b mb.Candidate
+---@param countryCount table<string, number>
+---@return boolean?
+local function editionAhead(a, b, countryCount)
+	local aOfficial, bOfficial = isOfficial(a), isOfficial(b)
+	if aOfficial ~= bOfficial then return aOfficial end
+	local aMissing = a.date == nil or a.date == ""
+	local bMissing = b.date == nil or b.date == ""
+	if aMissing ~= bMissing then return not aMissing end
+	if not aMissing and a.date ~= b.date then return assert(a.date) < assert(b.date) end
+	local aCountry = a.country ~= nil and a.country ~= "" and a.country or nil
+	local bCountry = b.country ~= nil and b.country ~= "" and b.country or nil
+	local aCount = aCountry ~= nil and (countryCount[aCountry] or 0) or 0
+	local bCount = bCountry ~= nil and (countryCount[bCountry] or 0) or 0
+	if aCount ~= bCount then return aCount > bCount end
+	return nil
+end
+
 ---@param releases mb.Release[]
 ---@param localAlbum mb.LocalAlbum
 ---@return mb.Candidate[]
 function mb.rankReleases(releases, localAlbum)
 	---@type mb.Candidate[]
+	local candidates = {}
+	for _, release in ipairs(releases) do
+		candidates[#candidates + 1] = mb.releaseCandidate(release, localAlbum, release.searchScore)
+	end
+	---@type table<string, mb.Candidate[]>
+	local groups = {}
+	---@type mb.CandidateGroup[]
+	local orderedGroups = {}
+	for _, candidate in ipairs(candidates) do
+		local key = tracklistKey(candidate)
+		if key == nil then
+			orderedGroups[#orderedGroups + 1] = { items = { candidate }, representative = candidate }
+		else
+			local list = groups[key]
+			if list == nil then
+				list = {}
+				groups[key] = list
+			end
+			list[#list + 1] = candidate
+		end
+	end
+	for _, list in pairs(groups) do
+		---@type table<string, number>
+		local countryCount = {}
+		for _, candidate in ipairs(list) do
+			local country = candidate.country
+			if country ~= nil and country ~= "" then countryCount[country] = (countryCount[country] or 0) + 1 end
+		end
+		table.sort(list, function(a, b)
+			local preferred = editionAhead(a, b, countryCount)
+			if preferred ~= nil then return preferred end
+			return candidateAhead(a, b)
+		end)
+		local representative = assert(list[1])
+		for _, candidate in ipairs(list) do
+			if candidateAhead(candidate, representative) then representative = candidate end
+		end
+		orderedGroups[#orderedGroups + 1] = { items = list, representative = representative }
+	end
+	table.sort(orderedGroups, function(a, b) return candidateAhead(a.representative, b.representative) end)
+	---@type mb.Candidate[]
 	local out = {}
-	for _, release in ipairs(releases) do out[#out + 1] = mb.releaseCandidate(release, localAlbum, release.searchScore) end
-	table.sort(out, candidateAhead)
+	for _, group in ipairs(orderedGroups) do
+		for _, candidate in ipairs(group.items) do out[#out + 1] = candidate end
+	end
 	return out
 end
 

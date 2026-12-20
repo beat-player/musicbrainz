@@ -395,3 +395,145 @@ test.it("ranks a release from thin YouTube-style album tags without dates", func
 	test.equal(firstCandidateTrack.mapped, true)
 	test.truthy(candidate.genre ~= nil)
 end)
+
+
+test.it("normalises featured credits, punctuation, case and ampersands for title comparison", function()
+	test.equal(mb.similarity("Won’t Bite", "Won't Bite (feat. Smino)"), 1)
+	test.equal(mb.similarity("Like That – feat. Gucci Mane", "Like That"), 1)
+	test.equal(mb.similarity("Like That - feat. Gucci Mane", "Like That"), 1)
+	test.equal(mb.similarity("Juicy (with Tyga)", "Juicy"), 1)
+	test.equal(mb.similarity("Rock & Roll", "Rock and Roll"), 1)
+	test.equal(mb.similarity("Shout!", "shout"), 1)
+end)
+
+---@return mb.LocalAlbum
+local function hotPinkStandardAlbum()
+	local standard = assert(mb.parseReleaseDetail(fixture("hotpink_release.json")))
+	---@type mb.LocalTrack[]
+	local tracks = {}
+	for at, track in ipairs(standard.tracks) do
+		tracks[at] = {
+			id = at,
+			title = track.title,
+			artist = "Doja Cat",
+			album = "Hot Pink",
+			albumArtist = "Doja Cat",
+			number = at,
+			disc = 1,
+			year = 2019,
+			genre = nil,
+			duration = 180
+		}
+	end
+	return { title = "Hot Pink", artist = "Doja Cat", year = 2019, tracks = tracks }
+end
+
+test.it("matches Hot Pink from YouTube-style titles confidently", function()
+	local release = assert(mb.parseReleaseDetail(fixture("hotpink_release.json")))
+	local youtubeTitles = {
+		"Cyber Sex",
+		"Won't Bite (feat. Smino)",
+		"Rules",
+		"Bottom Bitch",
+		"Say So",
+		"Like That - feat. Gucci Mane",
+		"Talk Dirty",
+		"Addiction",
+		"Streets",
+		"Shine",
+		"Better Than Me",
+		"Juicy (with Tyga)"
+	}
+	---@type mb.LocalTrack[]
+	local tracks = {}
+	for at, title in ipairs(youtubeTitles) do
+		tracks[at] = {
+			id = at,
+			title = title,
+			artist = "Doja Cat",
+			album = "Hot Pink",
+			albumArtist = "Doja Cat",
+			number = at,
+			disc = 1,
+			year = 2019,
+			genre = "pop rap",
+			duration = 180
+		}
+	end
+	local album = { title = "Hot Pink", artist = "Doja Cat", year = 2019, tracks = tracks }
+	local match = mb.matchRelease(release, album)
+	test.equal(match.mappedCount, 12)
+	test.equal(match.titleScore, 1)
+	test.equal(match.minSimilarity, 1)
+	test.equal(match.highConfidence, true)
+	local candidate = mb.releaseCandidate(release, album)
+	test.equal(candidate.highConfidence, true)
+	test.truthy(candidate.score >= 80)
+end)
+
+test.it("does not treat a 30-track deluxe edition as a confident match for a standard album", function()
+	local standard = assert(mb.parseReleaseDetail(fixture("hotpink_release.json")))
+	local deluxe = assert(mb.parseReleaseDetail(fixture("hotpink_deluxe.json")))
+	---@type mb.LocalTrack[]
+	local tracks = {}
+	for at, track in ipairs(standard.tracks) do
+		tracks[at] = {
+			id = at,
+			title = track.title,
+			artist = "Doja Cat",
+			album = "Hot Pink",
+			albumArtist = "Doja Cat",
+			number = at,
+			disc = 1,
+			year = 2019,
+			duration = 180
+		}
+	end
+	local album = { title = "Hot Pink", artist = "Doja Cat", year = 2019, tracks = tracks }
+	local match = mb.matchRelease(deluxe, album)
+	test.equal(match.mappedCount, 12)
+	test.equal(deluxe.trackCount, 30)
+	test.equal(match.highConfidence, false)
+	local candidates = mb.rankReleases({ deluxe, standard }, album)
+	local top = assert(candidates[1])
+	test.equal(top.id, standard.id)
+	test.equal(top.highConfidence, true)
+	local second = assert(candidates[2])
+	test.equal(second.id, deluxe.id)
+	test.equal(second.highConfidence, false)
+end)
+
+test.it("prefers Official, earliest and most common country among equivalent editions", function()
+	local album = hotPinkStandardAlbum()
+	---@param id string
+	---@param status string
+	---@param date string
+	---@param country string?
+	---@return mb.Release
+	local function edition(id, status, date, country)
+		local release = assert(mb.parseReleaseDetail(fixture("hotpink_release.json")))
+		release.id = id
+		release.status = status
+		release.date = date
+		release.year = tonumber(date:sub(1, 4))
+		release.country = country
+		release.searchScore = 100
+		return release
+	end
+	local releases = {
+		edition("withdrawn-2019", "Withdrawn", "2019-01-01", "US"),
+		edition("official-gb-2021", "Official", "2021-01-01", "GB"),
+		edition("official-us-2020-c", "Official", "2020-01-01", "US"),
+		edition("official-us-2020-b", "Official", "2020-01-01", "US"),
+		edition("official-us-2020-a", "Official", "2020-01-01", "US"),
+		edition("official-gb-2020", "Official", "2020-01-01", "GB")
+	}
+	local ranked = mb.rankReleases(releases, album)
+	test.equal(#ranked, 6)
+	local top = assert(ranked[1])
+	test.equal(top.id, "official-us-2020-a", "Official earliest US edition wins the tie")
+	test.equal(top.status, "Official")
+	test.equal(top.date, "2020-01-01")
+	test.equal(top.country, "US")
+	test.equal(top.highConfidence, true)
+end)

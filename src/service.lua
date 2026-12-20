@@ -499,7 +499,11 @@ function Service:onReleaseDetail(job, response, stub)
 		if top ~= nil and albumId ~= nil and top.highConfidence and top.score >= self:minConfidence() then
 			self:tryAutoApply(token, albumId, albumTitle, top)
 		elseif albumId ~= nil then
-			self.emit({ type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
+			self.toasts:show(albumTitle .. ": choose a MusicBrainz match")
+			local toast = self.toasts.list[#self.toasts.list]
+			if toast ~= nil then
+				toastActions.set(toast.at, { type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
+			end
 		end
 		return
 	end
@@ -538,10 +542,6 @@ function Service:completeAutoApply(token, albumId, albumTitle, candidate, coverP
 	if token ~= self.activeToken then return end
 	writer.apply(function(message) self.emit(message) end, self.library.current, candidate, coverPath)
 	self.toasts:show("Tagged " .. albumTitle .. " from MusicBrainz")
-	local toast = self.toasts.list[#self.toasts.list]
-	if toast ~= nil then
-		toastActions.set(toast.at, { type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
-	end
 	self.pendingAuto = nil
 	self.activeToken = nil
 end
