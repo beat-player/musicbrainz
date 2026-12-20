@@ -679,6 +679,10 @@ end
 local function normalize(text)
 	local lower = text:lower()
 	lower = lower:gsub("&", " and ")
+	-- Typographic dashes, quotes and apostrophes are punctuation too: Lua's `%p` is bytes, so the
+	-- UTF-8 forms (e.g. a MusicBrainz title's curly apostrophe) would otherwise stay as bytes and
+	-- make "Won’t Bite" differ from YouTube's "Won't Bite".
+	lower = lower:gsub("\226\128[\144-\191]", " ")
 	lower = lower:gsub("[%p%c]", " ")
 	lower = lower:gsub("%s+", " ")
 	return lower:match("^%s*(.-)%s*$") or ""

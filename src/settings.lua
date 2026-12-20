@@ -30,24 +30,32 @@ local function view(app, ctx)
 	local theme = app.services.appearance.theme
 	local value = confidenceOf(ctx.values.minConfidence)
 	local buttonSize = theme:px(28)
-	local valueWidth = theme:px(44)
-	local labelWidth = math.max(theme:px(80), ctx.width - buttonSize * 2 - valueWidth - theme:px(28))
+	local valueWidth = theme:px(52)
+	local gap = theme:px(8)
+	local controlWidth = buttonSize * 2 + valueWidth + gap * 2
+	local labelWidth = math.max(theme:px(80), ctx.width - controlWidth - gap)
 	local base = sty():size(buttonSize, buttonSize):radius(theme:radius("sm")):row():align("center"):justify("center")
 		:bg(theme:color("elevated")):border(theme:px(1), theme:color("border"))
 	local glyph = theme:s():text(theme:type("md")):weight("semibold"):fg(theme:color("text"))
-	local row = div()
-		:style(sty():row():w(ctx.width):h(theme:px(40)):gap(theme:px(6)):align("center"))
+	local controls = div()
+		:style(sty():row():w(controlWidth):h(buttonSize):gap(gap):align("center"):justify("center"))
+		:children({
+			div():style(base):onClick(ctx.set("minConfidence", tostring(math.max(0, value - 5)))):children({ text("−"):style(glyph) }),
+			div():style(sty():w(valueWidth):h(buttonSize):row():align("center"):justify("center")):children({
+				text(tostring(value) .. "%"):style(
+					theme:s():text(theme:type("sm")):weight("semibold"):fg(theme:color("text"))
+				)
+			}),
+			div():style(base):onClick(ctx.set("minConfidence", tostring(math.min(100, value + 5)))):children({ text("+"):style(glyph) })
+		})
+	return div()
+		:style(sty():row():w(ctx.width):h(theme:px(40)):gap(gap):align("center"))
 		:children({
 			text("Preselect matches scoring at least"):style(
 				theme:s():w(labelWidth):text(theme:type("sm")):fg(theme:color("text")):ellipsis()
 			),
-			div():style(base):onClick(ctx.set("minConfidence", tostring(math.max(0, value - 5)))):children({ text("−"):style(glyph) }),
-			text(tostring(value) .. "%"):style(
-				theme:s():w(valueWidth):text(theme:type("sm")):weight("semibold"):fg(theme:color("text")):align("center")
-			),
-			div():style(base):onClick(ctx.set("minConfidence", tostring(math.min(100, value + 5)))):children({ text("+"):style(glyph) })
+			controls
 		})
-	return row
 end
 
 ---@param app beat.App
