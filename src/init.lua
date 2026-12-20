@@ -6,6 +6,7 @@ local version = require("beat-musicbrainz.version")
 local service = require("beat-musicbrainz.service")
 local overlay = require("beat-musicbrainz.overlay")
 local settings = require("beat-musicbrainz.settings")
+local toastActions = require("beat-musicbrainz.toast_actions")
 
 return beat.plugin({
 	name = "musicbrainz",
@@ -38,5 +39,14 @@ return beat.plugin({
 				return { type = "open", overlay = "musicbrainz:match", kind = "track", id = track.id }
 			end
 		})
+		handle.intercept("dismissToast", function(message, app, proceed)
+			proceed(message)
+			if type(message.at) == "number" then
+				local albumId = toastActions.take(message.at)
+				if albumId ~= nil then
+					app:act({ type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
+				end
+			end
+		end)
 	end
 })

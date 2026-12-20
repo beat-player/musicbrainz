@@ -6,8 +6,8 @@
 local wonderland = require("wonderland")
 local ui = require("beat-ui")
 local styleCache = require("beat.app.components.helpers.styles")
-local trebleAudio = require("treble.audio")
 local mb = require("beat-musicbrainz.client")
+local writer = require("beat-musicbrainz.writer")
 
 local div, text, sty = wonderland.div, wonderland.text, wonderland.sty
 
@@ -41,19 +41,6 @@ local coverStyles = setmetatable({}, { __mode = "k" })
 ---@field scrollKey string
 ---@field scrollMax number
 ---@field scrollHandler (fun(by: number?, to: number?): table)?
-
----@class mb.TagChanges
----@field title string|false|nil
----@field artist string|false|nil
----@field album string|false|nil
----@field albumArtist string|false|nil
----@field track number|false|nil
----@field trackCount number|false|nil
----@field disc number|false|nil
----@field date string|false|nil
----@field genre string|false|nil
----@field comment string|false|nil
----@field cover string|false|nil
 
 ---@class mb.Overlay: beat.OverlaySurface
 local overlay = {}
@@ -205,60 +192,6 @@ local function hasTagChanges(candidate)
 	return false
 end
 
----@param preview mb.TrackPreview
----@param app beat.App
----@return mb.TagChanges
-local function writeChangesFor(preview, app)
-	local changes = preview.tagChanges
-	local skipTrackCount = false
-	if changes.trackCount ~= nil then
-		local library = app.services.library.current
-		if library ~= nil then
-			local track = library:track(preview.trackId)
-			if track ~= nil then
-				local existing = trebleAudio.tags(track.path)
-				if existing ~= nil and existing.trackCount == changes.trackCount then skipTrackCount = true end
-			end
-		end
-	end
-	-- Keep an existing matching TRACKTOTAL in place: the Vorbis writer keeps comments where they
-	-- were, and a total before TRACKNUMBER would be cleared when the track number is read.
-	local trackCount = changes.trackCount
-	if skipTrackCount then trackCount = nil end
-	return {
-		title = changes.title,
-		artist = changes.artist,
-		album = changes.album,
-		albumArtist = changes.albumArtist,
-		track = changes.track,
-		trackCount = trackCount,
-		disc = changes.disc,
-		date = changes.date,
-		genre = changes.genre,
-		comment = changes.comment
-	}
-end
-
----@param changes mb.TagChanges
----@param coverPath string?
----@return mb.TagChanges
-local function withCover(changes, coverPath)
-	if coverPath == nil then return changes end
-	return {
-		title = changes.title,
-		artist = changes.artist,
-		album = changes.album,
-		albumArtist = changes.albumArtist,
-		track = changes.track,
-		trackCount = changes.trackCount,
-		disc = changes.disc,
-		date = changes.date,
-		genre = changes.genre,
-		comment = changes.comment,
-		cover = coverPath
-	}
-end
-
 ---@param app beat.App
 ---@param overlayInstance beat.OverlayInstance<beat.OverlayState>
 ---@param message beat.AnyMessage
@@ -387,8 +320,8 @@ function overlay.update(app, overlayInstance, message)
 		local written = 0
 		for _, preview in ipairs(candidate.previews) do
 			if preview.matched then
-				local writeChanges = writeChangesFor(preview, app)
-				if coverPath ~= nil then writeChanges = withCover(writeChanges, coverPath) end
+				local writeChanges = writer.changesFor(preview, app.services.library.current)
+				if coverPath ~= nil then writeChanges = writer.withCover(writeChanges, coverPath) end
 				local shouldWrite = #preview.changes > 0 or coverPath ~= nil
 				if shouldWrite and next(writeChanges) ~= nil then
 					app:act({ type = "writeMetadata", trackIds = { preview.trackId }, changes = writeChanges })

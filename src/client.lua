@@ -386,9 +386,11 @@ local function parseMediaTrack(raw, disc, fallbackArtist)
 	local number = nil
 	local numberText = stringField(raw, "number")
 	if numberText ~= nil then
-		local digits = numberText:match("%d+")
+		local digits = numberText:match("^%s*(%d+)%s*$")
 		if digits ~= nil then number = tonumber(digits) end
 	end
+	-- Vinyl and other side-numbered tracks carry "A1"/"B1"; the medium's numeric position is the
+	-- track number tags and local libraries expect.
 	if number == nil then number = numberField(raw, "position") end
 	return {
 		id = stringField(raw, "id"),
@@ -555,7 +557,7 @@ local function parseRecordingRelease(raw)
 							trackTitle = stringField(track, "title")
 							local numberText = stringField(track, "number")
 							if numberText ~= nil then
-								local digits = numberText:match("%d+")
+								local digits = numberText:match("^%s*(%d+)%s*$")
 								if digits ~= nil then trackNumber = tonumber(digits) end
 							end
 							if trackNumber == nil then trackNumber = numberField(track, "position") end

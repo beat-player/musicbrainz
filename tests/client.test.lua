@@ -356,3 +356,42 @@ test.it("ranks a single track's recordings from the artist and title query", fun
 	test.equal(preview.tagChanges.date, "2021-01-15")
 	test.equal(preview.tagChanges.genre, "hip hop")
 end)
+
+test.it("ranks a release from thin YouTube-style album tags without dates", function()
+	local release = assert(mb.parseReleaseDetail(fixture("hotpink_release.json")))
+	local search = assert(mb.parseReleaseSearch(fixture("hotpink_search.json")))
+	test.equal(#search, 1)
+	---@type mb.LocalTrack[]
+	local tracks = {}
+	for at, releaseTrack in ipairs(release.tracks) do
+		tracks[at] = {
+			id = at,
+			title = releaseTrack.title,
+			artist = "Doja Cat",
+			album = "Hot Pink",
+			albumArtist = "",
+			number = at,
+			disc = 1,
+			year = nil,
+			genre = nil,
+			duration = 180
+		}
+	end
+	local album = { title = "Hot Pink", artist = "Doja Cat", year = nil, tracks = tracks }
+	local match = mb.matchRelease(release, album)
+	test.equal(match.mappedCount, 12)
+	test.equal(match.highConfidence, true)
+	test.truthy(math.abs(match.titleScore - 1) < 0.001)
+	local candidate = mb.releaseCandidate(release, album)
+	test.equal(candidate.highConfidence, true)
+	test.equal(candidate.matchedTracks, 12)
+	test.equal(candidate.totalTracks, 12)
+	test.equal(candidate.trackCount, 12)
+	test.truthy(candidate.score >= 80)
+	test.equal(#candidate.tracks, 12)
+	local firstCandidateTrack = assert(candidate.tracks[1])
+	local firstReleaseTrack = assert(release.tracks[1])
+	test.equal(firstCandidateTrack.localTitle, firstReleaseTrack.title)
+	test.equal(firstCandidateTrack.mapped, true)
+	test.truthy(candidate.genre ~= nil)
+end)

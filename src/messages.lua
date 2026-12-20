@@ -62,4 +62,10 @@
 ---@field const type "musicbrainz:apply"
 ---@field custom true
 
+---@class mb.MatchAlbumMessage: beat.MessageFields
+---@field const type "musicbrainz:matchAlbum"
+---@field albumId number
+---@field auto boolean
+---@field source string?
+
 return {}

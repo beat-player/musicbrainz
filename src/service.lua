@@ -7,6 +7,8 @@ local fs = require("fs")
 local path = require("path")
 local paths = require("beat.paths")
 local mb = require("beat-musicbrainz.client")
+local writer = require("beat-musicbrainz.writer")
+local toastActions = require("beat-musicbrainz.toast_actions")
 
 ---@class mb.Job
 ---@field url string
@@ -24,33 +26,48 @@ local mb = require("beat-musicbrainz.client")
 ---@field stubs mb.ReleaseStub[]
 ---@field releases mb.Release[]
 ---@field candidates mb.Candidate[]
+---@field albumId number?
+---@field auto boolean?
+---@field notify boolean?
+---@field source string?
+
+---@class mb.PendingAuto
+---@field token number
+---@field albumId number
+---@field albumTitle string
+---@field candidate mb.Candidate
 
 ---@class mb.Service: beat.ServiceInstance
 ---@field http beat.HttpService
 ---@field library beat.LibraryService
 ---@field settings beat.SettingsService
----@field emit fun(message: beat.AnyMessage)
+---@field toasts beat.ToastsService
+---@field emit fun(message: unknown)
 ---@field queue mb.Job[]
 ---@field inflight beat.HttpHandle?
 ---@field nextAt number
 ---@field now number
 ---@field activeToken number?
 ---@field batch mb.Batch?
+---@field pendingAuto mb.PendingAuto?
+---@field nextToken number
 local Service = {}
 Service.__index = Service
-Service.needs = { "http", "library", "settings", "emit" }
+Service.needs = { "http", "library", "settings", "toasts", "emit" }
 
----@param deps { http: beat.HttpService, library: beat.LibraryService, settings: beat.SettingsService, emit: fun(message: beat.AnyMessage) }
+---@param deps { http: beat.HttpService, library: beat.LibraryService, settings: beat.SettingsService, toasts: beat.ToastsService, emit: fun(message: unknown) }
 ---@return mb.Service
 function Service.new(deps)
 	return setmetatable({
 		http = deps.http,
 		library = deps.library,
 		settings = deps.settings,
+		toasts = deps.toasts,
 		emit = deps.emit,
 		queue = {},
 		nextAt = 0,
-		now = 0
+		now = 0,
+		nextToken = 0
 	}, Service)
 end
 
@@ -112,10 +129,16 @@ function Service:progress(token, text)
 	self.emit({ type = "musicbrainz:progress", custom = true, token = token, text = text })
 end
 
+---@param text string
+function Service:toastError(text)
+	self.toasts:show(text, "error")
+end
+
 ---@param token number
 ---@param message string
 function Service:fail(token, message)
 	if self.activeToken ~= token then return end
+	local notify = self.batch ~= nil and self.batch.notify == true
 	self.queue = {}
 	self.batch = nil
 	if self.inflight ~= nil then
@@ -123,6 +146,7 @@ function Service:fail(token, message)
 		self.inflight = nil
 	end
 	self.activeToken = nil
+	if notify then self:toastError(message) end
 	self.emit({ type = "musicbrainz:error", custom = true, token = token, message = message })
 end
 
@@ -133,6 +157,7 @@ function Service:reset()
 	end
 	self.queue = {}
 	self.batch = nil
+	self.pendingAuto = nil
 	self.activeToken = nil
 end
 
@@ -186,9 +211,7 @@ function Service:downloadCover(token, id, kind, index, dest)
 	end
 	local url = urls[index]
 	if url == nil then
-		if token == self.activeToken then
-			self.emit({ type = "musicbrainz:cover", custom = true, token = token, id = id, kind = kind, path = nil })
-		end
+		self:coverFinished(token, id, kind, nil)
 		return
 	end
 	fs.mkdirAll(path.dirname(dest))
@@ -199,18 +222,31 @@ function Service:downloadCover(token, id, kind, index, dest)
 			onDone = function(ok)
 				if self.activeToken ~= token then return end
 				if ok then
-					self.emit({ type = "musicbrainz:cover", custom = true, token = token, id = id, kind = kind, path = dest })
+					self:coverFinished(token, id, kind, dest)
 				elseif index < #urls then
 					self:downloadCover(token, id, kind, index + 1, dest)
 				else
-					self.emit({ type = "musicbrainz:cover", custom = true, token = token, id = id, kind = kind, path = nil })
+					self:coverFinished(token, id, kind, nil)
 				end
 			end
 		})
 	end)
-	if not okCall then
+	if not okCall then self:coverFinished(token, id, kind, nil) end
+end
+
+---@param token number
+---@param id string
+---@param kind "thumb"|"full"
+---@param path string?
+function Service:coverFinished(token, id, kind, path)
+	if token == self.activeToken then
+		self.emit({ type = "musicbrainz:cover", custom = true, token = token, id = id, kind = kind, path = path })
+	end
+	local pending = self.pendingAuto
+	if kind == "full" and pending ~= nil and pending.token == token and pending.candidate.id == id then
+		self.pendingAuto = nil
 		if token == self.activeToken then
-			self.emit({ type = "musicbrainz:cover", custom = true, token = token, id = id, kind = kind, path = nil })
+			self:completeAutoApply(token, pending.albumId, pending.albumTitle, pending.candidate, path)
 		end
 	end
 end
@@ -221,9 +257,7 @@ end
 ---@param dest string
 function Service:ensureCover(token, id, kind, dest)
 	if fs.isfile(dest) then
-		if token == self.activeToken then
-			self.emit({ type = "musicbrainz:cover", custom = true, token = token, id = id, kind = kind, path = dest })
-		end
+		self:coverFinished(token, id, kind, dest)
 		return
 	end
 	self:downloadCover(token, id, kind, 1, dest)
@@ -246,10 +280,15 @@ function Service:emitCandidates(token, batch, selectedId, final)
 	})
 end
 
+---@class mb.StartOptions
+---@field auto boolean
+---@field source string?
+
 ---@param token number
 ---@param kind "album"|"track"
 ---@param id number
-function Service:start(token, kind, id)
+---@param opts mb.StartOptions?
+function Service:start(token, kind, id, opts)
 	self:reset()
 	self.activeToken = token
 	local library = self.library.current
@@ -297,7 +336,11 @@ function Service:start(token, kind, id)
 		done = 0,
 		stubs = {},
 		releases = {},
-		candidates = {}
+		candidates = {},
+		albumId = album.id,
+		auto = opts ~= nil and opts.auto == true,
+		notify = opts ~= nil,
+		source = opts ~= nil and opts.source or nil
 	}
 	self:progress(token, "Searching releases…")
 	local query = mb.albumQuery(album.title, album.artist, #album.tracks, false)
@@ -403,9 +446,85 @@ function Service:onReleaseDetail(job, response, stub)
 		end
 	end
 	local selectedId = self:preselectId(candidates)
+	local albumId = batch.albumId
+	local albumTitle = batch.album ~= nil and batch.album.title or "album"
+	if albumTitle == "" and candidates[1] ~= nil then albumTitle = candidates[1].title end
+	if batch.notify == true and batch.auto == true then
+		self.batch = nil
+		local top = candidates[1]
+		if top ~= nil and albumId ~= nil and top.highConfidence and top.score >= self:minConfidence() then
+			self:tryAutoApply(token, albumId, albumTitle, top)
+		elseif albumId ~= nil then
+			self.emit({ type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
+		end
+		return
+	end
 	batch.candidates = candidates
 	self:emitCandidates(token, batch, selectedId, true)
 	self.batch = nil
+end
+
+---@param token number
+---@param albumId number
+---@param albumTitle string
+---@param candidate mb.Candidate
+function Service:tryAutoApply(token, albumId, albumTitle, candidate)
+	local coverPath = nil
+	if mb.coverWriteSupported() then
+		coverPath = candidate.coverFullPath
+		if coverPath == nil and not candidate.coverFullFailed then
+			local full = coverCacheFile(candidate.id, "full")
+			if fs.isfile(full) then
+				coverPath = full
+			else
+				self.pendingAuto = { token = token, albumId = albumId, albumTitle = albumTitle, candidate = candidate }
+				return
+			end
+		end
+	end
+	self:completeAutoApply(token, albumId, albumTitle, candidate, coverPath)
+end
+
+---@param token number
+---@param albumId number
+---@param albumTitle string
+---@param candidate mb.Candidate
+---@param coverPath string?
+function Service:completeAutoApply(token, albumId, albumTitle, candidate, coverPath)
+	if token ~= self.activeToken then return end
+	writer.apply(function(message) self.emit(message) end, self.library.current, candidate, coverPath)
+	self.toasts:show("Tagged " .. albumTitle .. " from MusicBrainz")
+	local toast = self.toasts.list[#self.toasts.list]
+	if toast ~= nil then toastActions.set(toast.at, albumId) end
+	self.pendingAuto = nil
+	self.activeToken = nil
+end
+
+---@param message mb.MatchAlbumMessage
+function Service:matchAlbum(message)
+	local albumId = message.albumId
+	if type(albumId) ~= "number" then
+		self:toastError("MusicBrainz match needs an album id.")
+		return
+	end
+	local library = self.library.current
+	if library == nil then
+		self:toastError("The library is not loaded yet.")
+		return
+	end
+	local album = library:album(albumId)
+	if album == nil or #album.tracks == 0 then
+		self:toastError("That album is no longer in the library.")
+		return
+	end
+	if message.auto ~= true then
+		self.emit({ type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
+		return
+	end
+	self:reset()
+	self.nextToken = self.nextToken - 1
+	local token = self.nextToken
+	self:start(token, "album", albumId, { auto = true, source = message.source })
 end
 
 ---@param job mb.Job
@@ -494,9 +613,18 @@ local function onCancel(self, message)
 	return nil
 end
 
+---@param self mb.Service
+---@param message mb.MatchAlbumMessage
+---@return nil
+local function onMatchAlbum(self, message)
+	self:matchAlbum(message)
+	return nil
+end
+
 Service.on = {
 	["musicbrainz:search"] = onSearch,
-	["musicbrainz:cancel"] = onCancel
+	["musicbrainz:cancel"] = onCancel,
+	["musicbrainz:matchAlbum"] = onMatchAlbum
 }
 
 function Service:close()

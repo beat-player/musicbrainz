@@ -27,3 +27,20 @@ lde bundle --outfile beat-musicbrainz.lua
 ```
 
 `lde.json` lists beat as a dev dependency for tests and types. A clean `lde bundle` (without installing dev dependencies) produces a small bundle that uses beat's host modules at run time; run tests after removing `target/` if you need to rebuild that small bundle locally.
+
+## For other plugins
+
+`musicbrainz:matchAlbum` asks the plugin to tag one album in the library:
+
+```lua
+app:act({
+	type = "musicbrainz:matchAlbum",
+	albumId = album.id, -- beat library album id
+	auto = true,        -- true: match immediately; false: open the review dialog
+	source = "ytdl"     -- optional: the plugin asking, for diagnostics
+})
+```
+
+- `auto = false` opens the normal two-step review dialog on that album.
+- `auto = true` searches and ranks the release. When the best candidate is high confidence (every local track mapped to a similar title, and its score meets the **MusicBrainz** settings minimum), the tags (and the front cover when `beat.features.coverWrite` is available) are applied immediately and a toast says `Tagged <album> from MusicBrainz`; clicking the toast opens the review dialog. Otherwise the review dialog opens so the person decides.
+- Network, rate-limit and no-match errors are reported as error toasts; a missing album is reported the same way.
