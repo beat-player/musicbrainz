@@ -9,6 +9,7 @@ local paths = require("beat.paths")
 local mb = require("beat-musicbrainz.client")
 local writer = require("beat-musicbrainz.writer")
 local toastActions = require("beat-musicbrainz.toast_actions")
+local status = require("beat-musicbrainz.status")
 
 ---@class mb.Job
 ---@field url string
@@ -52,6 +53,10 @@ local toastActions = require("beat-musicbrainz.toast_actions")
 ---@field batch mb.Batch?
 ---@field pendingAuto mb.PendingAuto?
 ---@field nextToken number
+---@field phase mb.Progress? # What the dialog's search is doing, without any backoff
+---@field retryUntil number? # When the 503/429 backoff being waited out ends
+---@field shownRetry number? # The whole seconds of that backoff the dialog was last told
+---@field downloads number # Cover downloads under way
 local Service = {}
 Service.__index = Service
 Service.needs = { "http", "library", "settings", "toasts", "emit" }
@@ -68,7 +73,8 @@ function Service.new(deps)
 		queue = {},
 		nextAt = 0,
 		now = 0,
-		nextToken = 0
+		nextToken = 0,
+		downloads = 0
 	}, Service)
 end
 
@@ -146,11 +152,30 @@ local function coverCacheFile(id, kind)
 	return path.join(path.join(paths.directory(), "musicbrainz-covers"), id .. "-" .. kind .. ".img")
 end
 
+--- Whether the active search belongs to the dialog; an automatic match reports nothing until it ends.
+---@return boolean
+function Service:forDialog()
+	return self.activeToken ~= nil and (self.batch == nil or self.batch.notify ~= true)
+end
+
 ---@param token number
----@param text string
-function Service:progress(token, text)
+---@param retrySeconds number?
+function Service:emitProgress(token, retrySeconds)
+	local phase = self.phase
+	if phase == nil or self.activeToken ~= token or not self:forDialog() then return end
+	---@type mb.Progress
+	local progress = { phase = phase.phase, done = phase.done, total = phase.total, retrySeconds = retrySeconds }
+	self.emit({ type = "musicbrainz:progress", custom = true, token = token, progress = progress })
+end
+
+---@param token number
+---@param phase mb.Phase
+---@param done number?
+---@param total number?
+function Service:progress(token, phase, done, total)
 	if self.activeToken ~= token then return end
-	self.emit({ type = "musicbrainz:progress", custom = true, token = token, text = text })
+	self.phase = { phase = phase, done = done, total = total }
+	self:emitProgress(token, nil)
 end
 
 ---@param text string
@@ -182,7 +207,7 @@ function Service:fail(token, message)
 	end
 	self.activeToken = nil
 	if notify and auto and albumId ~= nil then
-		self:toastErrorWithAction(message .. " — Try again", {
+		self:toastErrorWithAction(message .. " Try again.", {
 			type = "musicbrainz:matchAlbum",
 			albumId = albumId,
 			auto = true,
@@ -203,6 +228,9 @@ function Service:reset()
 	self.batch = nil
 	self.pendingAuto = nil
 	self.activeToken = nil
+	self.phase = nil
+	self.retryUntil = nil
+	self.shownRetry = nil
 end
 
 ---@param token number
@@ -214,17 +242,7 @@ end
 
 ---@return number
 function Service:minConfidence()
-	local values = self.settings:plugin("musicbrainz")
-	local value = values.minConfidence
-	local number = nil
-	if type(value) == "number" then
-		number = value
-	elseif type(value) == "string" then
-		number = tonumber(value)
-	end
-	if number == nil then number = 80 end
-	if number < 0 then number = 0 elseif number > 100 then number = 100 end
-	return number
+	return status.threshold(self.settings:plugin("musicbrainz").minConfidence)
 end
 
 ---@param candidates mb.Candidate[]
@@ -259,11 +277,13 @@ function Service:downloadCover(token, id, kind, index, dest)
 		return
 	end
 	fs.mkdirAll(path.dirname(dest))
+	self.downloads = self.downloads + 1
 	local okCall = pcall(function()
 		self.http:download({
 			url = url,
 			path = dest,
 			onDone = function(ok)
+				self.downloads = math.max(0, self.downloads - 1)
 				if self.activeToken ~= token then return end
 				if ok then
 					self:coverFinished(token, id, kind, dest)
@@ -275,7 +295,10 @@ function Service:downloadCover(token, id, kind, index, dest)
 			end
 		})
 	end)
-	if not okCall then self:coverFinished(token, id, kind, nil) end
+	if not okCall then
+		self.downloads = math.max(0, self.downloads - 1)
+		self:coverFinished(token, id, kind, nil)
+	end
 end
 
 ---@param token number
@@ -358,7 +381,7 @@ function Service:start(token, kind, id, opts)
 			releases = {},
 			candidates = {}
 		}
-		self:progress(token, "Searching recordings…")
+		self:progress(token, "recordings")
 		enqueue(self, token, mb.recordingSearchUrl(mb.trackQuery(track.title, track.artist), mb.MAX_CANDIDATES), function(job, response)
 			self:onRecordingSearch(job, response)
 		end)
@@ -386,7 +409,7 @@ function Service:start(token, kind, id, opts)
 		notify = opts ~= nil,
 		source = opts ~= nil and opts.source or nil
 	}
-	self:progress(token, "Searching releases…")
+	self:progress(token, "releases")
 	local query = mb.albumQuery(album.title, album.artist, #album.tracks, false)
 	enqueue(self, token, mb.releaseSearchUrl(query, mb.MAX_CANDIDATES), function(job, response)
 		self:onReleaseSearch(job, response)
@@ -425,6 +448,7 @@ function Service:onReleaseSearch(job, response)
 	end
 	local first = batch.candidates[1]
 	local token = job.token
+	self:progress(token, "details", 0, total)
 	self:emitCandidates(token, batch, first ~= nil and first.id or nil, false)
 	for index = 1, total do
 		local stub = batch.stubs[index]
@@ -477,9 +501,11 @@ function Service:onReleaseDetail(job, response, stub)
 	end
 	batch.done = batch.done + 1
 	if batch.done < batch.total then
+		self:progress(token, "details", batch.done, batch.total)
 		self:emitCandidates(token, batch, nil, false)
 		return
 	end
+	self.phase = nil
 	local candidates = mb.rankReleases(batch.releases, batch.album)
 	for _, candidate in ipairs(candidates) do
 		local thumb = coverCacheFile(candidate.id, "thumb")
@@ -616,10 +642,10 @@ function Service:finish(job, response)
 			job.retryWaitTotal = waited + delay
 			table.insert(self.queue, 1, job)
 			self.nextAt = math.max(self.nextAt, self.now + delay)
-			-- An automatic match retries silently; a dialog keeps saying what is happening.
-			if self.batch == nil or self.batch.notify ~= true then
-				self:progress(job.token, "MusicBrainz is busy, retrying…")
-			end
+			-- The dialog counts the backoff down; an automatic match retries silently.
+			self.retryUntil = self.nextAt
+			self.shownRetry = math.ceil(self.nextAt - self.now)
+			self:emitProgress(job.token, self.shownRetry)
 			return
 		end
 	end
@@ -628,16 +654,43 @@ end
 
 ---@param now number
 ---@return boolean?
----@return number?
+---@return (boolean|number)?
+---@return boolean?
 function Service:step(now)
 	self.now = now
 	if self.activeToken == nil then return nil end
-	if self.inflight ~= nil then return nil, 0.1 end
+	-- The dialog's spinner is a canvas: while its search or a cover is under way the frame is
+	-- repainted at the display's rate, without building the view again.
+	local spinning = self:forDialog() and (self.batch ~= nil or self.downloads > 0)
+	if self.inflight ~= nil then
+		if spinning then return nil, true, true end
+		return nil, 0.1
+	end
 	local job = self.queue[1]
-	if job == nil then return nil end
-	if now < self.nextAt then return nil, math.max(0.01, self.nextAt - now) end
+	if job == nil then
+		if spinning then return nil, true, true end
+		return nil
+	end
+	if now < self.nextAt then
+		local retryUntil = self.retryUntil
+		if retryUntil ~= nil then
+			local seconds = math.ceil(retryUntil - now)
+			if seconds ~= self.shownRetry then
+				self.shownRetry = seconds
+				self:emitProgress(job.token, seconds)
+			end
+		end
+		if spinning then return nil, true, true end
+		return nil, math.max(0.01, self.nextAt - now)
+	end
 	table.remove(self.queue, 1)
 	if job.token ~= self.activeToken then return nil end
+	if self.retryUntil ~= nil then
+		-- The backoff is over and the request goes again: back to saying what is being fetched.
+		self.retryUntil = nil
+		self.shownRetry = nil
+		self:emitProgress(job.token, nil)
+	end
 	self.nextAt = now + mb.REQUEST_INTERVAL
 	self.inflight = self.http:request({
 		url = job.url,
@@ -649,6 +702,7 @@ function Service:step(now)
 			self:finish(job, response)
 		end
 	})
+	if spinning then return nil, true, true end
 	return nil, 0.1
 end
 

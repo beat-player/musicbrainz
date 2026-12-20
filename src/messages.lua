@@ -17,7 +17,7 @@
 ---@field const type "musicbrainz:progress"
 ---@field custom true
 ---@field token number
----@field text string
+---@field progress mb.Progress
 
 ---@class mb.CandidatesMessage: beat.CustomMessage
 ---@field const type "musicbrainz:candidates"

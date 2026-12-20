@@ -11,6 +11,7 @@ local App = require("beat.app")
 local beat = require("beat")
 local mb = require("beat-musicbrainz.client")
 local plugin = require("beat-musicbrainz")
+local status = require("beat-musicbrainz.status")
 
 local configDirectory = os.tmpname() .. "-beat-mb-service"
 os.remove(configDirectory)
@@ -334,6 +335,102 @@ test.it("auto retries 503 forever silently then toasts a Try again action and no
 		test.equal(#writes, 12, "the retried automatic match applied")
 		test.equal(#opens, 0)
 	end
+end)
+
+---@param value unknown
+---@return value is mb.Progress
+local function isProgress(value)
+	return type(value) == "table" and type(value.phase) == "string"
+end
+
+---@param value unknown
+---@return value is mb.Service
+local function isMbService(value)
+	return type(value) == "table" and type(value.emit) == "function" and type(value.step) == "function"
+end
+
+---@return mb.Service
+local function mbService()
+	local service = assert(App.owners["musicbrainz:search"]).service
+	assert(isMbService(service))
+	return service
+end
+
+test.it("tells the dialog what it fetches and says busy only while a 503 backoff waits", function()
+	setupApp()
+	reset("hotpink_search.json", "hotpink_release.json")
+	mode.failCount = 1
+	mode.retryAfter = "3"
+	local album = hotPinkAlbum()
+	local service = mbService()
+	local emit = service.emit
+	---@type mb.Progress[]
+	local seen = {}
+	local finished = false
+	service.emit = function(message)
+		local progress = fieldOf(message, "progress")
+		if fieldOf(message, "type") == "musicbrainz:progress" and isProgress(progress) then
+			seen[#seen + 1] = progress
+		elseif fieldOf(message, "type") == "musicbrainz:candidates" and fieldOf(message, "final") == true then
+			finished = true
+		end
+		emit(message)
+	end
+	App:act({ type = "musicbrainz:search", custom = true, token = 4242, kind = "album", id = album.id })
+	local done = drive(function() return finished end)
+	service.emit = emit
+	test.truthy(done, "the search finished after the backoff")
+	local labels = {}
+	local busy = {}
+	for at, progress in ipairs(seen) do
+		local label, isBusy = status.label(progress)
+		labels[at] = label
+		busy[at] = isBusy
+	end
+	test.equal(labels[1], "Searching releases")
+	test.falsy(busy[1])
+	local backoff = {}
+	for at, isBusy in ipairs(busy) do
+		if isBusy then backoff[#backoff + 1] = labels[at] end
+	end
+	test.truthy(#backoff >= 1, "the backoff was reported")
+	test.equal(backoff[1], "MusicBrainz is busy, retrying in 3 s", "Retry-After counts down from its seconds")
+	local lastBusy = 0
+	for at, isBusy in ipairs(busy) do
+		if isBusy then lastBusy = at end
+	end
+	test.equal(labels[lastBusy + 1], "Searching releases", "the retry goes back to saying what is fetched")
+	test.falsy(busy[#busy], "nothing busy once the server answered")
+	local sawDetails = false
+	for _, label in ipairs(labels) do
+		if label:find("Loading tracks", 1, true) == 1 then sawDetails = true end
+	end
+	test.truthy(sawDetails, "release details read as loading tracks")
+end)
+
+test.it("says nothing busy when MusicBrainz answers at once", function()
+	setupApp()
+	reset("hotpink_search.json", "hotpink_release.json")
+	local album = hotPinkAlbum()
+	local service = mbService()
+	local emit = service.emit
+	local busyCount = 0
+	local finished = false
+	service.emit = function(message)
+		local progress = fieldOf(message, "progress")
+		if fieldOf(message, "type") == "musicbrainz:progress" and isProgress(progress) then
+			local _, isBusy = status.label(progress)
+			if isBusy then busyCount = busyCount + 1 end
+		elseif fieldOf(message, "type") == "musicbrainz:candidates" and fieldOf(message, "final") == true then
+			finished = true
+		end
+		emit(message)
+	end
+	App:act({ type = "musicbrainz:search", custom = true, token = 4343, kind = "album", id = album.id })
+	local done = drive(function() return finished end)
+	service.emit = emit
+	test.truthy(done)
+	test.equal(busyCount, 0)
 end)
 
 test.it("honours Retry-After when MusicBrainz answers 503", function()
