@@ -1,10 +1,10 @@
 # beat-musicbrainz
 
-MusicBrainz tag matching for [beat](https://github.com/bycruz/beat).
+MusicBrainz tag matching for [beat](https://github.com/beat-player/beat).
 
 ## Install
 
-Download `beat-musicbrainz.lua` from the [latest release](https://github.com/bycruz/beat-musicbrainz/releases/latest) into beat's plugins folder (Settings → Plugins → Open folder), or use beat's **Install from URL** with the release asset URL. Restart beat or switch the plugin on in Settings → Plugins.
+Download `beat-musicbrainz.lua` from the [latest release](https://github.com/beat-player/musicbrainz/releases/latest) into beat's plugins folder (Settings → Plugins → Open folder), or use beat's **Install from URL** with the release asset URL. Restart beat or switch the plugin on in Settings → Plugins.
 
 ## Usage
 
@@ -14,7 +14,7 @@ Download `beat-musicbrainz.lua` from the [latest release](https://github.com/byc
 - **Apply** writes title, artist, album, album artist, track, track count, disc, date and genre (from the release group's tags, when present) with beat's metadata writer.
 - Settings → Plugins has a **MusicBrainz** card setting the minimum score (default 80%) a high-confidence match needs to be preselected.
 
-The plugin asks MusicBrainz for at most one request per second and identifies itself as `beat-musicbrainz/<version> ( https://github.com/bycruz/beat-musicbrainz )`, as MusicBrainz requires. When MusicBrainz answers 503 or 429, requests retry with exponential backoff (2, 4, 8, 16, 32… seconds, honouring `Retry-After` when present, capped around two minutes in total). The dialog shows `MusicBrainz is busy, retrying…` while it waits; automatic matches retry silently.
+The plugin asks MusicBrainz for at most one request per second and identifies itself as `beat-musicbrainz/<version> ( https://github.com/beat-player/musicbrainz )`, as MusicBrainz requires. When MusicBrainz answers 503 or 429, requests retry with exponential backoff (2, 4, 8, 16, 32… seconds, honouring `Retry-After` when present, capped around two minutes in total). The dialog shows `MusicBrainz is busy, retrying…` while it waits; automatic matches retry silently.
 
 ## Development
 
