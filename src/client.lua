@@ -11,7 +11,10 @@ mb.API = "https://musicbrainz.org/ws/2/"
 mb.USER_AGENT = "beat-musicbrainz/" .. version .. " ( https://github.com/bycruz/beat-musicbrainz )"
 -- MusicBrainz asks for at most one request per second from a client, including retries.
 mb.REQUEST_INTERVAL = 1
-mb.RATE_LIMIT_RETRIES = 2
+-- Backoff for MusicBrainz 503/429 answers: 2, 4, 8, 16, 32 s... with the total wait capped at
+-- two minutes. Retry-After, when the response carries it, is honoured as a minimum delay.
+mb.RETRY_BASE_SECONDS = 2
+mb.RETRY_TOTAL_SECONDS = 120
 mb.MAX_CANDIDATES = 5
 mb.RELEASE_INCLUDES = "recordings+artist-credits+release-groups+media+labels+tags"
 -- A track whose best title similarity is below this is left unmapped rather than forced onto a

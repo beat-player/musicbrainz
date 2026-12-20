@@ -14,7 +14,7 @@ Download `beat-musicbrainz.lua` from the [latest release](https://github.com/byc
 - **Apply** writes title, artist, album, album artist, track, track count, disc, date and genre (from the release group's tags, when present) with beat's metadata writer.
 - Settings → Plugins has a **MusicBrainz** card setting the minimum score (default 80%) a high-confidence match needs to be preselected.
 
-The plugin asks MusicBrainz for at most one request per second and identifies itself as `beat-musicbrainz/<version> ( https://github.com/bycruz/beat-musicbrainz )`, as MusicBrainz requires.
+The plugin asks MusicBrainz for at most one request per second and identifies itself as `beat-musicbrainz/<version> ( https://github.com/bycruz/beat-musicbrainz )`, as MusicBrainz requires. When MusicBrainz answers 503 or 429, requests retry with exponential backoff (2, 4, 8, 16, 32… seconds, honouring `Retry-After` when present, capped around two minutes in total). The dialog shows `MusicBrainz is busy, retrying…` while it waits; automatic matches retry silently.
 
 ## Development
 
@@ -43,4 +43,5 @@ app:act({
 
 - `auto = false` opens the normal two-step review dialog on that album.
 - `auto = true` searches and ranks the release. When the best candidate is high confidence (every local track mapped to a similar title, and its score meets the **MusicBrainz** settings minimum), the tags (and the front cover when `beat.features.coverWrite` is available) are applied immediately and a toast says `Tagged <album> from MusicBrainz`; clicking the toast opens the review dialog. Otherwise the review dialog opens so the person decides.
-- Network, rate-limit and no-match errors are reported as error toasts; a missing album is reported the same way.
+- A busy MusicBrainz (503/429) is retried silently for the automatic match; only after the roughly two-minute retry window does it show an error toast whose click sends the same `musicbrainz:matchAlbum` message again. It never opens the dialog merely because the server was busy.
+- Network and no-match errors are reported as error toasts; a missing album is reported the same way.

@@ -14,6 +14,7 @@ local toastActions = require("beat-musicbrainz.toast_actions")
 ---@field url string
 ---@field token number
 ---@field retries number
+---@field retryWaitTotal number?
 ---@field onResponse fun(job: mb.Job, response: beat.HttpResponse)
 
 ---@class mb.Batch
@@ -104,9 +105,32 @@ local function httpError(response)
 		return "Couldn't reach MusicBrainz: " .. (response.error or "network error")
 	end
 	if response.status == 503 or response.status == 429 then
-		return "MusicBrainz is rate limiting requests (HTTP " .. tostring(response.status) .. "). Try again shortly."
+		return "MusicBrainz is still busy (HTTP " .. tostring(response.status) .. ")."
 	end
 	return "MusicBrainz answered HTTP " .. tostring(response.status) .. "."
+end
+
+---@param value unknown
+---@param key string
+---@return unknown
+local function field(value, key)
+	if type(value) ~= "table" then return nil end
+	return value[key]
+end
+
+--- Retry-After from a response's headers, in seconds, when beat provides them for this request.
+---@param response beat.HttpResponse
+---@return number?
+local function retryAfterSeconds(response)
+	local headers = field(response, "headers")
+	if type(headers) ~= "table" then return nil end
+	for key, value in pairs(headers) do
+		if type(key) == "string" and key:lower() == "retry-after" and type(value) == "string" then
+			local seconds = value:match("^%s*(%d+)%s*$") or value:match("^%s*(%d+%.%d+)%s*$")
+			if seconds ~= nil then return tonumber(seconds) end
+		end
+	end
+	return nil
 end
 
 ---@param response beat.HttpResponse
@@ -134,11 +158,22 @@ function Service:toastError(text)
 	self.toasts:show(text, "error")
 end
 
+---@param text string
+---@param action unknown
+function Service:toastErrorWithAction(text, action)
+	self.toasts:show(text, "error")
+	local toast = self.toasts.list[#self.toasts.list]
+	if toast ~= nil then toastActions.set(toast.at, action) end
+end
+
 ---@param token number
 ---@param message string
 function Service:fail(token, message)
 	if self.activeToken ~= token then return end
 	local notify = self.batch ~= nil and self.batch.notify == true
+	local auto = self.batch ~= nil and self.batch.auto == true
+	local albumId = self.batch ~= nil and self.batch.albumId or nil
+	local source = self.batch ~= nil and self.batch.source or nil
 	self.queue = {}
 	self.batch = nil
 	if self.inflight ~= nil then
@@ -146,7 +181,16 @@ function Service:fail(token, message)
 		self.inflight = nil
 	end
 	self.activeToken = nil
-	if notify then self:toastError(message) end
+	if notify and auto and albumId ~= nil then
+		self:toastErrorWithAction(message .. " — Try again", {
+			type = "musicbrainz:matchAlbum",
+			albumId = albumId,
+			auto = true,
+			source = source
+		})
+	elseif notify then
+		self:toastError(message)
+	end
 	self.emit({ type = "musicbrainz:error", custom = true, token = token, message = message })
 end
 
@@ -495,7 +539,9 @@ function Service:completeAutoApply(token, albumId, albumTitle, candidate, coverP
 	writer.apply(function(message) self.emit(message) end, self.library.current, candidate, coverPath)
 	self.toasts:show("Tagged " .. albumTitle .. " from MusicBrainz")
 	local toast = self.toasts.list[#self.toasts.list]
-	if toast ~= nil then toastActions.set(toast.at, albumId) end
+	if toast ~= nil then
+		toastActions.set(toast.at, { type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
+	end
 	self.pendingAuto = nil
 	self.activeToken = nil
 end
@@ -560,11 +606,20 @@ function Service:finish(job, response)
 	self.inflight = nil
 	if job.token ~= self.activeToken then return end
 	if response.status == 503 or response.status == 429 then
-		job.retries = job.retries + 1
-		if job.retries <= mb.RATE_LIMIT_RETRIES then
+		local retryAfter = retryAfterSeconds(response) or 0
+		local delay = math.max(mb.RETRY_BASE_SECONDS * (2 ^ job.retries), retryAfter)
+		local waited = job.retryWaitTotal or 0
+		local remaining = mb.RETRY_TOTAL_SECONDS - waited
+		if remaining > 0 then
+			if delay > remaining then delay = remaining end
+			job.retries = job.retries + 1
+			job.retryWaitTotal = waited + delay
 			table.insert(self.queue, 1, job)
-			self.nextAt = math.max(self.nextAt, self.now + 2)
-			self:progress(job.token, "MusicBrainz is busy, retrying…")
+			self.nextAt = math.max(self.nextAt, self.now + delay)
+			-- An automatic match retries silently; a dialog keeps saying what is happening.
+			if self.batch == nil or self.batch.notify ~= true then
+				self:progress(job.token, "MusicBrainz is busy, retrying…")
+			end
 			return
 		end
 	end

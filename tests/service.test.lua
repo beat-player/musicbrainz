@@ -50,7 +50,20 @@ end
 local pendingRequests = {}
 ---@type beat.HttpDownload[]
 local pendingDownloads = {}
+---@class TestHttpResponse: beat.HttpResponse
+---@field headers table<string, string>?
+
+---@class TestMode
+---@field search string
+---@field detail string
+---@field fail boolean
+---@field fail503 boolean?
+---@field failCount number?
+---@field retryAfter string?
+---@field requests number?
+---@field requestTicks number[]?
 local mode = { search = "hotpink_search.json", detail = "hotpink_release.json", fail = false }
+local clock = 0
 
 ---@type beat.HttpHandle
 local fakeHandle = { cancel = function() end }
@@ -63,6 +76,8 @@ local fakeHttpModule = {
 		return {
 			request = function(_, request)
 				table.insert(pendingRequests, request)
+				mode.requests = (mode.requests or 0) + 1
+				if mode.requestTicks ~= nil then mode.requestTicks[#mode.requestTicks + 1] = clock end
 				return fakeHandle
 			end,
 			download = function(_, download)
@@ -123,7 +138,7 @@ local function reset(search, detail)
 	opens = {}
 	pendingRequests = {}
 	pendingDownloads = {}
-	mode = { search = search, detail = detail, fail = false }
+	mode = { search = search, detail = detail, fail = false, requests = 0 }
 end
 
 ---@return beat.App
@@ -147,6 +162,12 @@ local function flushHttp()
 	for _, request in ipairs(requests) do
 		if mode.fail then
 			request.onDone({ status = 0, error = "network down" })
+		elseif mode.fail503 or (mode.failCount or 0) > 0 then
+			if not mode.fail503 then mode.failCount = (mode.failCount or 0) - 1 end
+			local headers = mode.retryAfter ~= nil and { ["Retry-After"] = mode.retryAfter } or nil
+			---@type TestHttpResponse
+			local response = { status = 503, body = '{"error":"The MusicBrainz server is currently busy."}', headers = headers }
+			request.onDone(response)
 		elseif request.url:find("/release/?query=", 1, true) ~= nil then
 			request.onDone({ status = 200, body = fixture(mode.search) })
 		elseif request.url:find("/release/", 1, true) ~= nil then
@@ -170,7 +191,8 @@ local function drive(untilFn)
 	local owner = assert(App.owners["musicbrainz:matchAlbum"])
 	local service = owner.service
 	local now = 100
-	for _ = 1, 80 do
+	for _ = 1, 300 do
+		clock = now
 		flushHttp()
 		if service.step ~= nil then service:step(now) end
 		if untilFn() then return true end
@@ -269,5 +291,62 @@ test.it("turns an automatic match network failure into a toast without writing a
 	if toast ~= nil then
 		test.equal(toast.tone, "error")
 		test.truthy(toast.text:find("Couldn't reach MusicBrainz", 1, true) ~= nil)
+	end
+end)
+
+
+test.it("auto retries 503 twice and applies when MusicBrainz answers", function()
+	setupApp()
+	reset("hotpink_search.json", "hotpink_release.json")
+	mode.failCount = 2
+	local album = hotPinkAlbum()
+	App:act({ type = "musicbrainz:matchAlbum", albumId = album.id, auto = true, source = "ytdl" })
+	local done = drive(function() return #writes >= 12 or #opens > 0 or #App.services.toasts.list > 0 end)
+	test.truthy(done, "the automatic match finished")
+	test.equal(#opens, 0, "a busy server opens no dialog")
+	test.equal(#writes, 12, "the match was applied after the retries")
+	test.equal(mode.requests, 4, "the search retried twice before the detail request")
+end)
+
+test.it("auto retries 503 forever silently then toasts a Try again action and no dialog", function()
+	setupApp()
+	reset("hotpink_search.json", "hotpink_release.json")
+	mode.fail503 = true
+	local album = hotPinkAlbum()
+	App:act({ type = "musicbrainz:matchAlbum", albumId = album.id, auto = true, source = "ytdl" })
+	local done = drive(function() return #App.services.toasts.list > 0 end)
+	test.truthy(done, "the automatic match gave up after the backoff")
+	test.equal(#opens, 0, "the dialog never opens just because the server was busy")
+	test.equal(#writes, 0)
+	test.equal(mode.requests, 7, "one request plus six backoffs, capped at two minutes")
+	local toast = App.services.toasts.list[#App.services.toasts.list]
+	test.truthy(toast ~= nil)
+	if toast ~= nil then
+		test.equal(toast.tone, "error")
+		test.truthy(toast.text:find("Try again", 1, true) ~= nil)
+		mode.fail503 = false
+		App:act({ type = "dismissToast", at = toast.at })
+		local retried = drive(function() return #writes >= 12 or #opens > 0 or #App.services.toasts.list > 1 end)
+		test.truthy(retried, "the Try again action sent the match message again")
+		test.equal(#writes, 12, "the retried automatic match applied")
+		test.equal(#opens, 0)
+	end
+end)
+
+test.it("honours Retry-After when MusicBrainz answers 503", function()
+	setupApp()
+	reset("hotpink_search.json", "hotpink_release.json")
+	mode.failCount = 1
+	mode.retryAfter = "5"
+	mode.requestTicks = {}
+	local album = hotPinkAlbum()
+	App:act({ type = "musicbrainz:matchAlbum", albumId = album.id, auto = true, source = "ytdl" })
+	local done = drive(function() return #writes >= 12 or #opens > 0 end)
+	test.truthy(done)
+	test.equal(#writes, 12)
+	local ticks = assert(mode.requestTicks)
+	test.truthy(#ticks >= 2)
+	if #ticks >= 2 then
+		test.truthy(ticks[2] - ticks[1] >= 5, "the retry waited at least Retry-After seconds")
 	end
 end)

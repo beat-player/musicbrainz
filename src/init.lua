@@ -42,10 +42,8 @@ return beat.plugin({
 		handle.intercept("dismissToast", function(message, app, proceed)
 			proceed(message)
 			if type(message.at) == "number" then
-				local albumId = toastActions.take(message.at)
-				if albumId ~= nil then
-					app:act({ type = "open", overlay = "musicbrainz:match", kind = "album", id = albumId })
-				end
+				local action = toastActions.take(message.at)
+				if type(action) == "table" then app:act(action) end
 			end
 		end)
 	end

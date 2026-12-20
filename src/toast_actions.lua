@@ -3,21 +3,21 @@
 -- dismissToast interceptor opens the dialog instead of only dismissing the toast.
 local toastActions = {}
 
----@type table<number, number>
+---@type table<number, unknown>
 local actions = {}
 
 ---@param at number
----@param albumId number
-function toastActions.set(at, albumId)
-	actions[at] = albumId
+---@param action unknown # The message to send when the toast is clicked
+function toastActions.set(at, action)
+	actions[at] = action
 end
 
 ---@param at number
----@return number?
+---@return unknown
 function toastActions.take(at)
-	local albumId = actions[at]
+	local action = actions[at]
 	actions[at] = nil
-	return albumId
+	return action
 end
 
 return toastActions
