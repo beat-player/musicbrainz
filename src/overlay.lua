@@ -42,6 +42,19 @@ local coverStyles = setmetatable({}, { __mode = "k" })
 ---@field scrollMax number
 ---@field scrollHandler (fun(by: number?, to: number?): table)?
 
+---@class mb.TagChanges
+---@field title string|false|nil
+---@field artist string|false|nil
+---@field album string|false|nil
+---@field albumArtist string|false|nil
+---@field track number|false|nil
+---@field trackCount number|false|nil
+---@field disc number|false|nil
+---@field date string|false|nil
+---@field genre string|false|nil
+---@field comment string|false|nil
+---@field cover string|false|nil
+
 ---@class mb.Overlay: beat.OverlaySurface
 local overlay = {}
 
@@ -194,27 +207,55 @@ end
 
 ---@param preview mb.TrackPreview
 ---@param app beat.App
----@return treble.TagChanges
+---@return mb.TagChanges
 local function writeChangesFor(preview, app)
 	local changes = preview.tagChanges
-	if changes.trackCount == nil then return changes end
-	local library = app.services.library.current
-	if library == nil then return changes end
-	local track = library:track(preview.trackId)
-	if track == nil then return changes end
-	local existing = trebleAudio.tags(track.path)
-	if existing == nil or existing.trackCount ~= changes.trackCount then return changes end
+	local skipTrackCount = false
+	if changes.trackCount ~= nil then
+		local library = app.services.library.current
+		if library ~= nil then
+			local track = library:track(preview.trackId)
+			if track ~= nil then
+				local existing = trebleAudio.tags(track.path)
+				if existing ~= nil and existing.trackCount == changes.trackCount then skipTrackCount = true end
+			end
+		end
+	end
 	-- Keep an existing matching TRACKTOTAL in place: the Vorbis writer keeps comments where they
 	-- were, and a total before TRACKNUMBER would be cleared when the track number is read.
+	local trackCount = changes.trackCount
+	if skipTrackCount then trackCount = nil end
 	return {
 		title = changes.title,
 		artist = changes.artist,
 		album = changes.album,
 		albumArtist = changes.albumArtist,
 		track = changes.track,
+		trackCount = trackCount,
 		disc = changes.disc,
 		date = changes.date,
-		genre = changes.genre
+		genre = changes.genre,
+		comment = changes.comment
+	}
+end
+
+---@param changes mb.TagChanges
+---@param coverPath string?
+---@return mb.TagChanges
+local function withCover(changes, coverPath)
+	if coverPath == nil then return changes end
+	return {
+		title = changes.title,
+		artist = changes.artist,
+		album = changes.album,
+		albumArtist = changes.albumArtist,
+		track = changes.track,
+		trackCount = changes.trackCount,
+		disc = changes.disc,
+		date = changes.date,
+		genre = changes.genre,
+		comment = changes.comment,
+		cover = coverPath
 	}
 end
 
@@ -347,16 +388,10 @@ function overlay.update(app, overlayInstance, message)
 		for _, preview in ipairs(candidate.previews) do
 			if preview.matched then
 				local writeChanges = writeChangesFor(preview, app)
+				if coverPath ~= nil then writeChanges = withCover(writeChanges, coverPath) end
 				local shouldWrite = #preview.changes > 0 or coverPath ~= nil
 				if shouldWrite and next(writeChanges) ~= nil then
-					---@type mb.WriteMetadataMessage
-					local messageOut = {
-						type = "writeMetadata",
-						trackIds = { preview.trackId },
-						changes = writeChanges
-					}
-					if coverPath ~= nil then messageOut.cover = coverPath end
-					app:act(messageOut)
+					app:act({ type = "writeMetadata", trackIds = { preview.trackId }, changes = writeChanges })
 					written = written + 1
 				end
 			end
@@ -416,6 +451,11 @@ end
 ---@field confirmLine wonderland.StyleBuilder
 ---@field confirmMuted wonderland.StyleBuilder
 ---@field confirmDanger wonderland.StyleBuilder
+---@field confirmUnchanged wonderland.StyleBuilder
+---@field confirmAdd wonderland.StyleBuilder
+---@field confirmRemove wonderland.StyleBuilder
+---@field diffLabel wonderland.StyleBuilder
+---@field diffRow wonderland.StyleBuilder
 ---@field checkboxLabel wonderland.StyleBuilder
 ---@field checkboxNote wonderland.StyleBuilder
 ---@field disabledCheck wonderland.StyleBuilder
@@ -503,6 +543,11 @@ local function stylesFor(theme, width, window)
 		confirmLine = theme:s():w(content):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
 		confirmMuted = theme:s():w(content):h(confirmLineH):text(theme:type("xs")):fg(theme:color("muted")):ellipsis(),
 		confirmDanger = theme:s():w(content):h(confirmTitleH):text(theme:type("xs")):weight("semibold"):fg(theme:color("danger")):ellipsis(),
+		confirmUnchanged = theme:s():w(content):h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")):ellipsis(),
+		confirmAdd = theme:s():h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("success")),
+		confirmRemove = theme:s():h(confirmLineH):text(theme:type("xs")):weight("semibold"):fg(theme:color("danger")),
+		diffLabel = theme:s():h(confirmLineH):text(theme:type("xs")):fg(theme:color("text")),
+		diffRow = sty():row():w(content):h(confirmLineH):gap(theme:px(6)):align("center"),
 		checkboxLabel = theme:s():text(theme:type("sm")):fg(theme:color("text")),
 		checkboxNote = theme:s():text(theme:type("xs")):fg(theme:color("muted")):ellipsis(),
 		disabledCheck = sty():size(theme:px(20), theme:px(20)):radius(theme:radius("sm")):bg(theme:color("hover")):border(theme:px(2), theme:color("muted")),
@@ -650,6 +695,122 @@ local function coverBox(app, ctx, theme, path, size, radius)
 		:children({
 			ui.icon(ctx, { name = "disc", size = math.max(theme:px(14), math.floor(size * 0.42)), colour = theme:color("muted") })
 		})
+end
+
+---@type { key: string, label: string }[]
+local DIFF_FIELDS = {
+	{ key = "title", label = "Title" },
+	{ key = "artist", label = "Artist" },
+	{ key = "album", label = "Album" },
+	{ key = "albumArtist", label = "Album artist" },
+	{ key = "track", label = "Track" },
+	{ key = "disc", label = "Disc" },
+	{ key = "trackCount", label = "Track count" },
+	{ key = "date", label = "Date" },
+	{ key = "genre", label = "Genre" }
+}
+
+---@param changes treble.TagChanges
+---@param key string
+---@return string?
+local function valueOfChange(changes, key)
+	local value = nil
+	if key == "title" then
+		value = changes.title
+	elseif key == "artist" then
+		value = changes.artist
+	elseif key == "album" then
+		value = changes.album
+	elseif key == "albumArtist" then
+		value = changes.albumArtist
+	elseif key == "track" then
+		value = changes.track
+	elseif key == "disc" then
+		value = changes.disc
+	elseif key == "trackCount" then
+		value = changes.trackCount
+	elseif key == "date" then
+		value = changes.date
+	elseif key == "genre" then
+		value = changes.genre
+	end
+	if value == nil or value == false then return nil end
+	if type(value) == "number" then return tostring(value) end
+	return value
+end
+
+---@class mb.DiffRow
+---@field kind "changed"|"added"|"removed"
+---@field label string
+---@field before string?
+---@field after string?
+
+---@param preview mb.TrackPreview
+---@param index number
+---@param styles mb.Styles
+---@param content number
+---@return wonderland.Element
+---@return number
+local function diffBlock(preview, index, styles, content)
+	local changesByField = {}
+	for _, change in ipairs(preview.changes) do changesByField[change.field] = change end
+	local unchanged = {}
+	---@type mb.DiffRow[]
+	local rows = {}
+	for _, spec in ipairs(DIFF_FIELDS) do
+		local change = changesByField[spec.key]
+		if change ~= nil then
+			if change.before ~= "" and change.after ~= "" then
+				rows[#rows + 1] = { kind = "changed", label = spec.label, before = change.before, after = change.after }
+			elseif change.before == "" and change.after ~= "" then
+				rows[#rows + 1] = { kind = "added", label = spec.label, after = change.after }
+			elseif change.before ~= "" and change.after == "" then
+				rows[#rows + 1] = { kind = "removed", label = spec.label, before = change.before }
+			end
+		else
+			local afterValue = valueOfChange(preview.tagChanges, spec.key)
+			if afterValue ~= nil and afterValue ~= "" then
+				unchanged[#unchanged + 1] = spec.label .. ": " .. afterValue
+			end
+		end
+	end
+
+	local unchangedLines = {}
+	local current = ""
+	for _, part in ipairs(unchanged) do
+		local line = current == "" and part or (current .. "  ·  " .. part)
+		if current == "" or #line <= 78 then
+			current = line
+		else
+			unchangedLines[#unchangedLines + 1] = current
+			current = part
+		end
+	end
+	if current ~= "" then unchangedLines[#unchangedLines + 1] = current end
+
+	local titleText = tostring(index) .. ". " .. preview.localTitle
+	if preview.releaseTitle ~= nil then titleText = titleText .. " → " .. preview.releaseTitle end
+	if preview.disc ~= nil and preview.trackNumber ~= nil then
+		titleText = titleText .. string.format("  [d%d t%d]", preview.disc, preview.trackNumber)
+	end
+
+	local blockHeight = styles.confirmTitleH + (#unchangedLines + #rows) * styles.confirmLineH
+	local block = div():style(sty():column():w(content):h(blockHeight))
+	block:children({ text(titleText):style(styles.confirmTitle) })
+	for _, line in ipairs(unchangedLines) do
+		block:children({ text("  " .. line):style(styles.confirmUnchanged) })
+	end
+	for _, row in ipairs(rows) do
+		local children = { text(row.label .. ": "):style(styles.diffLabel) }
+		if row.kind == "changed" or row.kind == "removed" then
+			children[#children + 1] = text("- " .. (row.before or "")):style(styles.confirmRemove)
+		end
+		if row.kind == "changed" or row.kind == "added" then
+			children[#children + 1] = text("+ " .. (row.after or "")):style(styles.confirmAdd)
+		end
+		block:children({ div():style(styles.diffRow):clip():children(children) })
+	end
+	return block, blockHeight
 end
 
 ---@param app beat.App
@@ -829,31 +990,7 @@ function overlay.view(app, overlayInstance, window)
 						})
 					add(block, blockHeight)
 				else
-					local lines = {}
-					if preview.releaseTitle ~= nil and preview.releaseTitle ~= preview.localTitle then
-						lines[#lines + 1] = { preview.releaseTitle, false }
-					end
-					if #preview.changes == 0 then
-						lines[#lines + 1] = { "No tag changes", true }
-					else
-						for _, change in ipairs(preview.changes) do
-							local before = change.before ~= "" and change.before or "—"
-							lines[#lines + 1] = { change.label .. ": " .. before .. " → " .. change.after, false }
-						end
-					end
-					local titleText = tostring(index) .. ". " .. preview.localTitle
-					if preview.releaseTitle ~= nil and preview.releaseTitle == preview.localTitle then
-						titleText = titleText .. " → " .. preview.releaseTitle
-					end
-					if preview.disc ~= nil and preview.trackNumber ~= nil then
-						titleText = titleText .. string.format("  [d%d t%d]", preview.disc, preview.trackNumber)
-					end
-					local blockHeight = styles.confirmTitleH + #lines * styles.confirmLineH
-					local block = div():style(sty():column():w(content):h(blockHeight))
-					block:children({ text(titleText):style(styles.confirmTitle) })
-					for _, line in ipairs(lines) do
-						block:children({ text(line[1]):style(line[2] and styles.confirmMuted or styles.confirmLine) })
-					end
+					local block, blockHeight = diffBlock(preview, index, styles, content)
 					add(block, blockHeight)
 				end
 			end

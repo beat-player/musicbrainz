@@ -62,10 +62,4 @@
 ---@field const type "musicbrainz:apply"
 ---@field custom true
 
----@class mb.WriteMetadataMessage: beat.MessageFields
----@field const type "writeMetadata"
----@field trackIds number[]
----@field changes treble.TagChanges
----@field cover string?
-
 return {}
