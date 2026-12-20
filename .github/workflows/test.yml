@@ -1,0 +1,26 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup lde
+        uses: lde-org/setup-lde@master
+        with:
+          version: nightly
+
+      - name: Run tests
+        run: lde test
+
+      - name: Check types
+        run: |
+          curl -fsSL -o lye https://github.com/lye-org/lye/releases/latest/download/lye-linux-x86-64
+          chmod +x lye
+          ./lye check

@@ -1,0 +1,17 @@
+{
+	"name": "beat-musicbrainz",
+	"version": "0.1.0",
+	"description": "Matches album and track tags against MusicBrainz in beat.",
+	"authors": [
+		"David Cruz <david@bycruz.dev>"
+	],
+	"devDependencies": {
+		"beat": {
+			"git": "https://github.com/bycruz/beat"
+		},
+		"lde-test": {
+			"git": "https://github.com/lde-org/lde"
+		}
+	},
+	"$schema": "https://raw.githubusercontent.com/lde-org/lde/master/schemas/lde.schema.json"
+}
